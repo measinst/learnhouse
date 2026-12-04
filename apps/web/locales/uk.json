@@ -246,6 +246,7 @@
     "login_to": "Ласкаво просимо назад",
     "sign_up": "Зареєструватися",
     "sign_in_with_google": "Увійти через Google",
+    "sign_in_with_microsoft": "Увійти через Microsoft",
     "wrong_email_password": "Неправильна електронна пошта або пароль",
     "error_generic": "Щось пішло не так. Спробуйте ще раз.",
     "invited_to_join": "Почніть свою навчальну подорож",

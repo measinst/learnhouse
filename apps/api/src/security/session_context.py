@@ -49,7 +49,7 @@ def _legacy_session_grace() -> timedelta:
 LEGACY_SESSION_GRACE = _legacy_session_grace()
 
 # JWT claim names carried on session tokens.
-AMR_CLAIM = "amr"       # authentication method: password | magic_login | google | sso | api_token
+AMR_CLAIM = "amr"       # authentication method: password | magic_login | google | microsoft | sso | api_token
 SORG_CLAIM = "sorg"     # id of the org the session was established for (int), or absent
 LEGACY_GRACE_CLAIM = "lgc"  # unix seconds after which a method-less session stops being admitted
 
@@ -59,6 +59,7 @@ LEGACY_GRACE_CLAIM = "lgc"  # unix seconds after which a method-less session sto
 AUTH_METHOD_PASSWORD = "password"
 AUTH_METHOD_MAGIC_LOGIN = "magic_login"
 AUTH_METHOD_GOOGLE = "google"
+AUTH_METHOD_MICROSOFT = "microsoft"
 AUTH_METHOD_SSO = "sso"
 AUTH_METHOD_API_TOKEN = "api_token"
 
@@ -67,6 +68,7 @@ POLICY_AUTH_METHODS = (
     AUTH_METHOD_PASSWORD,
     AUTH_METHOD_MAGIC_LOGIN,
     AUTH_METHOD_GOOGLE,
+    AUTH_METHOD_MICROSOFT,
     AUTH_METHOD_SSO,
 )
 

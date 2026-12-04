@@ -18,6 +18,7 @@ import { PasswordStrengthIndicator, validatePasswordStrength } from '@components
 import TurnstileWidget, { useTurnstileRequired, type TurnstileWidgetHandle } from '@components/Auth/TurnstileWidget'
 import { useLHAnalytics, AnalyticsEvent } from '@services/analytics'
 import { getAllowedAuthMethods } from '@services/auth/authMethods'
+import MicrosoftLogo from '@components/Auth/MicrosoftLogo'
 import CustomSignupFields, {
   initialCustomFieldValues,
   validateCustomFields,
@@ -64,9 +65,11 @@ interface OpenSignUpComponentProps {
   // the instance default org server-side and passes it down here. Prefer it over
   // the (possibly null) context so the POST always targets a real org_id.
   org?: any
+  // Whether the server has Microsoft (Entra ID) sign-in configured.
+  microsoftEnabled?: boolean
 }
 
-function OpenSignUpComponent({ org: propOrg }: OpenSignUpComponentProps = {}) {
+function OpenSignUpComponent({ org: propOrg, microsoftEnabled }: OpenSignUpComponentProps = {}) {
   const { t } = useTranslation()
   const { track } = useLHAnalytics('public')
   const [isSubmitting, setIsSubmitting] = React.useState(false)
@@ -86,6 +89,7 @@ function OpenSignUpComponent({ org: propOrg }: OpenSignUpComponentProps = {}) {
   const allowedMethods = React.useMemo(() => getAllowedAuthMethods(org), [org])
   const passwordAllowed = allowedMethods.has('password')
   const googleAllowed = allowedMethods.has('google')
+  const microsoftAllowed = allowedMethods.has('microsoft') && !!microsoftEnabled
 
   // Field definitions ship with the org config the page already loaded, so no
   // extra request is needed to render them.
@@ -152,9 +156,8 @@ function OpenSignUpComponent({ org: propOrg }: OpenSignUpComponentProps = {}) {
     return `${window.location.origin}/redirect_from_auth?next=${encodeURIComponent(dest)}`
   }
 
-  const handleGoogleSignIn = () => {
-    track(AnalyticsEvent.SignupGoogleClicked)
-    // Store org context in cookies before OAuth redirect
+  // Store org context in cookies before an OAuth redirect (Google or Microsoft).
+  const storeOAuthOrgContext = () => {
     if (org?.slug) {
       const topDomain = getLEARNHOUSE_TOP_DOMAIN_VAL();
       const isSecure = window.location.protocol === 'https:';
@@ -166,8 +169,20 @@ function OpenSignUpComponent({ org: propOrg }: OpenSignUpComponentProps = {}) {
       document.cookie = `LH_oauth_orgslug=${org.slug}${baseAttributes}${domainAttr}`;
       document.cookie = `LH_oauth_org_id=${org.id}${baseAttributes}${domainAttr}`;
     }
+  };
+
+  const handleGoogleSignIn = () => {
+    track(AnalyticsEvent.SignupGoogleClicked)
+    storeOAuthOrgContext()
     // Use absolute URL with current origin for custom domain support
     signIn('google', { callbackUrl: buildCallbackUrl() });
+  };
+
+  const handleMicrosoftSignIn = async () => {
+    track(AnalyticsEvent.SignupMicrosoftClicked)
+    storeOAuthOrgContext()
+    const res = await signIn('microsoft', { callbackUrl: buildCallbackUrl() })
+    if (res && !res.ok && res.error) setError(res.error)
   };
 
   return (
@@ -397,7 +412,7 @@ function OpenSignUpComponent({ org: propOrg }: OpenSignUpComponentProps = {}) {
         )}
 
         {/* Divider — only earns its place between two sets of options. */}
-        {passwordAllowed && googleAllowed && (
+        {passwordAllowed && (googleAllowed || microsoftAllowed) && (
           <div className="relative my-6">
             <div className="absolute inset-0 flex items-center">
               <div className="w-full border-t border-neutral-200" />
@@ -420,7 +435,19 @@ function OpenSignUpComponent({ org: propOrg }: OpenSignUpComponentProps = {}) {
         </button>
         )}
 
-        {!passwordAllowed && !googleAllowed && (
+        {microsoftAllowed && (
+        <button
+          type="button"
+          onClick={handleMicrosoftSignIn}
+          disabled={isSubmitting}
+          className={`flex justify-center items-center w-full bg-white hover:bg-neutral-50 text-black space-x-3 font-medium p-3 rounded-lg border border-neutral-200 transition-all text-sm disabled:opacity-50${googleAllowed ? ' mt-2.5' : ''}`}
+        >
+          <MicrosoftLogo />
+          <span>{t('auth.sign_in_with_microsoft', { defaultValue: 'Sign in with Microsoft' })}</span>
+        </button>
+        )}
+
+        {!passwordAllowed && !googleAllowed && !microsoftAllowed && (
           <div className="rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3 flex items-start gap-3">
             <Info size={16} className="shrink-0 mt-0.5 text-black/40" />
             <p className="text-sm text-black/60">

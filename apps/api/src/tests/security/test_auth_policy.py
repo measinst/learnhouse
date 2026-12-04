@@ -259,6 +259,50 @@ class TestMalformedConfig:
         assert policy.allow_central_session_sharing is True
 
 
+@pytest.mark.asyncio
+class TestMicrosoftLoginMethod:
+    async def test_refused_at_sign_in_when_not_allowed(self, db, org):
+        from fastapi import HTTPException
+
+        from src.services.orgs.auth_policy import enforce_login_auth_method
+
+        await _set_auth_policy(db, org.id, allowed_auth_methods=["google"])
+        with pytest.raises(HTTPException) as exc:
+            await enforce_login_auth_method(db, org.id, "microsoft")
+        assert exc.value.status_code == 403
+        assert exc.value.detail["code"] == METHOD_NOT_ALLOWED_CODE
+        assert "Microsoft" in exc.value.detail["message"]
+
+    async def test_allowed_when_listed_or_unrestricted(self, db, org):
+        from src.services.orgs.auth_policy import is_login_method_allowed
+
+        assert await is_login_method_allowed(db, org.id, "microsoft")  # no policy row
+        await _set_auth_policy(db, org.id, allowed_auth_methods=["microsoft"])
+        assert await is_login_method_allowed(db, org.id, "microsoft")
+        assert not await is_login_method_allowed(db, org.id, "google")
+
+    async def test_list_saved_before_microsoft_existed_does_not_admit_it(self, db, org):
+        """Opt-in: an org that saved every method that existed at the time has
+        not chosen Microsoft, so it is not silently enabled for them."""
+        from src.services.orgs.auth_policy import is_login_method_allowed
+
+        await _set_auth_policy(
+            db, org.id, allowed_auth_methods=["password", "magic_login", "google", "sso"]
+        )
+        assert not await is_login_method_allowed(db, org.id, "microsoft")
+
+    async def test_microsoft_session_refused_per_request_when_disallowed(
+        self, db, org, regular_user
+    ):
+        from fastapi import HTTPException
+
+        await _set_auth_policy(db, org.id, allowed_auth_methods=["google"])
+        _prov(amr="microsoft", org_id=org.id)
+        with pytest.raises(HTTPException) as exc:
+            await enforce_org_auth_policy(db, regular_user.id, org.id)
+        assert exc.value.detail["code"] == METHOD_NOT_ALLOWED_CODE
+
+
 class TestCarrySessionClaimsOnRotation:
     """A rotation must not launder provenance, and must bound a method-less session."""
 

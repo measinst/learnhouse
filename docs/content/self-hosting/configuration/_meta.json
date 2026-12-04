@@ -4,5 +4,6 @@
   "ai-setup": "AI Setup",
   "email": "Email",
   "storage": "Content Storage",
-  "ssl": "SSL & Domain"
+  "ssl": "SSL & Domain",
+  "microsoft-sign-in": "Microsoft Sign-In"
 }

@@ -18,9 +18,12 @@ import AuthLayout from '@components/Auth/AuthLayout'
 import TurnstileWidget, { useTurnstileRequired, verifyTurnstileToken, type TurnstileWidgetHandle } from '@components/Auth/TurnstileWidget'
 import { useLHAnalytics, AnalyticsEvent } from '@services/analytics'
 import { getAllowedAuthMethods } from '@services/auth/authMethods'
+import MicrosoftLogo from '@components/Auth/MicrosoftLogo'
 
 interface LoginClientProps {
   org: any
+  // Whether the server has Microsoft (Entra ID) sign-in configured.
+  microsoftEnabled?: boolean
 }
 
 const LoginClient = (props: LoginClientProps) => {
@@ -46,9 +49,12 @@ const LoginClient = (props: LoginClientProps) => {
   const passwordAllowed = allowedMethods.has('password')
   const magicLoginAllowed = allowedMethods.has('magic_login')
   const googleAllowed = allowedMethods.has('google')
+  // Microsoft needs both: the org allows it and the server is configured for it.
+  const microsoftAllowed = allowedMethods.has('microsoft') && !!props.microsoftEnabled
   const ssoAllowed = allowedMethods.has('sso')
   // SSO counts only once it is actually configured for the org (ssoEnabled).
-  const hasAlternativeMethods = googleAllowed || magicLoginAllowed || (ssoAllowed && ssoEnabled)
+  const hasAlternativeMethods =
+    googleAllowed || microsoftAllowed || magicLoginAllowed || (ssoAllowed && ssoEnabled)
 
   // A signed-in user has nothing to do on /login → bounce to the hub. The proxy
   // does this best-effort, but pages must self-handle it too (mirrors signup.tsx).
@@ -202,9 +208,8 @@ const LoginClient = (props: LoginClientProps) => {
     }
   }, [mfaCode, useBackupCode, mfaSubmitting, mfaToken]) // eslint-disable-line
 
-  const handleGoogleSignIn = () => {
-    track(AnalyticsEvent.LoginGoogleClicked)
-    // Store org context in cookies before OAuth redirect
+  // Store org context in cookies before an OAuth redirect (Google or Microsoft).
+  const storeOAuthOrgContext = () => {
     if (props.org?.slug) {
       const topDomain = getLEARNHOUSE_TOP_DOMAIN_VAL();
       const isSecure = window.location.protocol === 'https:';
@@ -217,8 +222,24 @@ const LoginClient = (props: LoginClientProps) => {
       document.cookie = `LH_oauth_orgslug=${props.org.slug}${baseAttributes}${domainAttr}`;
       document.cookie = `LH_oauth_org_id=${props.org.id}${baseAttributes}${domainAttr}`;
     }
+  };
+
+  const handleGoogleSignIn = () => {
+    track(AnalyticsEvent.LoginGoogleClicked)
+    storeOAuthOrgContext()
     // Use absolute URL with current origin for custom domain support
     signIn('google', { callbackUrl: buildCallbackUrl() });
+  };
+
+  const handleMicrosoftSignIn = async () => {
+    track(AnalyticsEvent.LoginMicrosoftClicked)
+    storeOAuthOrgContext()
+    const res = await signIn('microsoft', { callbackUrl: buildCallbackUrl() })
+    // On success the browser is already leaving for Microsoft; only failures return.
+    if (res && !res.ok && res.error) {
+      setError(res.error)
+      setShowErrorModal(true)
+    }
   };
 
   // Check if SSO is enabled for this organization (requires enterprise plan)
@@ -828,6 +849,18 @@ const LoginClient = (props: LoginClientProps) => {
                 >
                   <img src="https://fonts.gstatic.com/s/i/productlogos/googleg/v6/24px.svg" alt="" className="w-4 h-4" />
                   <span>{t('auth.sign_in_with_google')}</span>
+                </button>
+                )}
+
+                {microsoftAllowed && (
+                <button
+                  type="button"
+                  onClick={handleMicrosoftSignIn}
+                  disabled={isSubmitting}
+                  className="flex justify-center items-center w-full bg-white hover:bg-neutral-50 text-black space-x-3 font-medium p-3 rounded-lg border border-neutral-200 transition-all text-sm disabled:opacity-50"
+                >
+                  <MicrosoftLogo />
+                  <span>{t('auth.sign_in_with_microsoft', { defaultValue: 'Sign in with Microsoft' })}</span>
                 </button>
                 )}
 

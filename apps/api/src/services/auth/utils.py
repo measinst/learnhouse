@@ -121,6 +121,96 @@ async def get_google_user_info(access_token: str):
     return response.json()
 
 
+def generate_oauth_username(given_name: str, family_name: str, email: str) -> str:
+    """Username for an account created by an OAuth sign-in.
+
+    Built from the name parts, else the email's local part, else "user", plus a
+    wide random suffix. The previous 2-digit suffix (only 90 possible values)
+    made collisions probable for common names/email prefixes; a collision
+    bubbles up from create_user[_without_org] as a 400 "already in use", which
+    permanently blocks an otherwise-new account from signing up because the
+    conflict is on the generated username, not the email.
+    """
+    username_parts = []
+    if given_name:
+        username_parts.append(given_name)
+    if family_name:
+        username_parts.append(family_name)
+
+    # If no name parts available, use part of email
+    if not username_parts and email and "@" in email:
+        email_prefix = email.split("@")[0]
+        if email_prefix:  # Make sure it's not empty
+            username_parts.append(email_prefix)
+
+    # If still no parts, use a default
+    if not username_parts:
+        username_parts.append("user")
+
+    return "".join(username_parts) + str(random.randint(100000, 999999))
+
+
+async def join_existing_user_to_org(
+    request: Request,
+    db_session: AsyncSession,
+    user,
+    org_id: int,
+) -> None:
+    """Add an *existing* account to ``org_id`` after an OAuth sign-in the router
+    has already authorized (open org, invite, or auto-join domain).
+
+    The new-user branch of an OAuth sign-in joins the org through
+    ``create_user``; previously the existing-user branch dropped ``org_id``
+    entirely, so a person who already had a LearnHouse account and accepted an
+    org invite via OAuth was authenticated but never actually joined the org.
+    This mirrors create_user's behaviour: enforce the member quota, avoid
+    double-counting on repeat logins, then create the membership link.
+    """
+    from src.db.user_organizations import UserOrganization
+    from src.security.features_utils.usage import (
+        check_limits_with_usage,
+        increase_feature_usage,
+    )
+
+    existing_membership = (await db_session.execute(
+        select(UserOrganization).where(
+            (UserOrganization.user_id == user.id)
+            & (UserOrganization.org_id == org_id)
+        )
+    )).scalars().first()
+
+    if not existing_membership:
+        await check_limits_with_usage("members", org_id, db_session)
+        user_organization = UserOrganization(
+            user_id=user.id,
+            org_id=org_id,
+            role_id=4,
+            creation_date=str(datetime.now()),
+            update_date=str(datetime.now()),
+        )
+        db_session.add(user_organization)
+        await db_session.commit()
+        await db_session.refresh(user_organization)
+        await increase_feature_usage("members", org_id, db_session)
+
+        # /users/session is served from a 10 minute Redis cache keyed on the
+        # user id, and it is what the frontend reads the org list from. Every
+        # other membership change busts it (join_org, role changes, removals);
+        # this one did not, so the user landed in the org they had just joined
+        # with the pre-join role list — no membership, member-only UI hidden —
+        # until the cache expired on its own.
+        from src.routers.users import _invalidate_session_cache
+
+        _invalidate_session_cache(user.id)
+
+        # Existing account joining a new org: the account-creation welcome
+        # only fires for brand new users, so without this the OAuth-invite
+        # path lands them in an org they were never told about.
+        from src.services.orgs.join_notifications import notify_user_joined_org
+
+        await notify_user_joined_org(request, db_session, user, org_id)
+
+
 async def signWithGoogle(
     request: Request,
     access_token: str,
@@ -177,30 +267,7 @@ async def signWithGoogle(
         family_name = google_user.get("family_name", "")
         picture = google_user.get("picture", "")
 
-        # Generate username more robustly
-        username_parts = []
-        if given_name:
-            username_parts.append(given_name)
-        if family_name:
-            username_parts.append(family_name)
-
-        # If no name parts available, use part of email
-        if not username_parts and user_email and "@" in user_email:
-            email_prefix = user_email.split("@")[0]
-            if email_prefix:  # Make sure it's not empty
-                username_parts.append(email_prefix)
-
-        # If still no parts, use a default
-        if not username_parts:
-            username_parts.append("user")
-
-        # Use a wide random suffix to make username collisions vanishingly
-        # unlikely. The previous 2-digit suffix (only 90 possible values) made
-        # collisions probable for common names/email prefixes; a collision
-        # bubbles up from create_user[_without_org] as a 400 "already in use",
-        # which permanently blocks an otherwise-new Google account from signing
-        # up because the conflict is on the generated username, not the email.
-        username = "".join(username_parts) + str(random.randint(100000, 999999))
+        username = generate_oauth_username(given_name, family_name, user_email)
 
         user_object = UserCreate(
             email=user_email,
@@ -243,56 +310,9 @@ async def signWithGoogle(
 
     # If the caller supplied (and the router validated, via a pending invite)
     # an ``org_id``, an *existing* user signing in with Google must still be
-    # added to that organization. The new-user branch above does this through
-    # ``create_user``; previously the existing-user branch dropped ``org_id``
-    # entirely, so a person who already had a LearnHouse account and accepted
-    # an org invite via Google was authenticated but never actually joined the
-    # org. We mirror create_user's behaviour: enforce the member quota, avoid
-    # double-counting on repeat logins, then create the membership link.
+    # added to that organization (see join_existing_user_to_org).
     if org_id is not None and user.id is not None:
-        from src.db.user_organizations import UserOrganization
-        from src.security.features_utils.usage import (
-            check_limits_with_usage,
-            increase_feature_usage,
-        )
-
-        existing_membership = (await db_session.execute(
-            select(UserOrganization).where(
-                (UserOrganization.user_id == user.id)
-                & (UserOrganization.org_id == org_id)
-            )
-        )).scalars().first()
-
-        if not existing_membership:
-            await check_limits_with_usage("members", org_id, db_session)
-            user_organization = UserOrganization(
-                user_id=user.id,
-                org_id=org_id,
-                role_id=4,
-                creation_date=str(datetime.now()),
-                update_date=str(datetime.now()),
-            )
-            db_session.add(user_organization)
-            await db_session.commit()
-            await db_session.refresh(user_organization)
-            await increase_feature_usage("members", org_id, db_session)
-
-            # /users/session is served from a 10 minute Redis cache keyed on the
-            # user id, and it is what the frontend reads the org list from. Every
-            # other membership change busts it (join_org, role changes, removals);
-            # this one did not, so the user landed in the org they had just joined
-            # with the pre-join role list — no membership, member-only UI hidden —
-            # until the cache expired on its own.
-            from src.routers.users import _invalidate_session_cache
-
-            _invalidate_session_cache(user.id)
-
-            # Existing account joining a new org: the account-creation welcome
-            # only fires for brand new users, so without this the OAuth-invite
-            # path lands them in an org they were never told about.
-            from src.services.orgs.join_notifications import notify_user_joined_org
-
-            await notify_user_joined_org(request, db_session, user, org_id)
+        await join_existing_user_to_org(request, db_session, user, org_id)
 
     # Update last login info
     client_ip = get_client_ip(request)

@@ -16,6 +16,7 @@ import {
 import { isSubdomainOf, isSameHost, isLocalhost as isLocalhostCheck } from '@services/utils/ts/hostUtils'
 import { safeRedirectUrl } from '@services/auth/redirects'
 import { safeExternalUrl } from '@services/security/url'
+import { createPkceAndNonce, MICROSOFT_CALLBACK_PATH } from '@services/auth/oauthPkce'
 import { AUTH_EXPIRED_EVENT, AUTH_REFRESHED_EVENT } from '@/lib/auth/events'
 
 // Types matching NextAuth's session structure
@@ -168,18 +169,26 @@ function getCookieAttributes(): { secureAttr: string; domainAttr: string; sameSi
   return { secureAttr, domainAttr, sameSiteAttr }
 }
 
+// Per-sign-in secrets kept beside the CSRF token until the callback consumes
+// them. Never put these in the `state` parameter: that travels through the
+// identity provider and the URL. Used by the Microsoft flow (PKCE + nonce).
+interface OAuthStateSecrets {
+  pkce?: string
+  nonce?: string
+}
+
 // Store OAuth CSRF state in a cookie (shared across subdomains, unlike sessionStorage)
 // For custom domains, cookie is host-only so it stays on the same origin.
 // For subdomains, cookie is scoped to top domain so callback on main domain can read it.
-function setOAuthStateCookie(csrf: string): void {
+function setOAuthStateCookie(csrf: string, secrets: OAuthStateSecrets = {}): void {
   const { secureAttr, domainAttr, sameSiteAttr } = getCookieAttributes()
   // 5 minute expiry matching the state validation window
   const expires = new Date(Date.now() + 5 * 60 * 1000).toUTCString()
-  const value = JSON.stringify({ csrf, timestamp: Date.now() })
+  const value = JSON.stringify({ csrf, timestamp: Date.now(), ...secrets })
   document.cookie = `${OAUTH_STATE_COOKIE}=${encodeURIComponent(value)}; path=/${sameSiteAttr}${secureAttr}${domainAttr}; expires=${expires}`
 }
 
-function getOAuthStateCookie(): { csrf: string; timestamp: number } | null {
+function getOAuthStateCookie(): ({ csrf: string; timestamp: number } & OAuthStateSecrets) | null {
   try {
     const cookies = document.cookie.split(';')
     for (const cookie of cookies) {
@@ -197,6 +206,80 @@ function getOAuthStateCookie(): { csrf: string; timestamp: number } | null {
 function clearOAuthStateCookie(): void {
   const { secureAttr, domainAttr, sameSiteAttr } = getCookieAttributes()
   document.cookie = `${OAUTH_STATE_COOKIE}=; path=/${sameSiteAttr}${secureAttr}${domainAttr}; expires=Thu, 01 Jan 1970 00:00:00 GMT`
+}
+
+// Store the org (and invite) context the callback reads, before an OAuth redirect.
+function setOAuthOrgContextCookies(orgSlug?: string, orgId?: number): void {
+  const { secureAttr, domainAttr, sameSiteAttr } = getCookieAttributes()
+  const baseAttributes = `; path=/${sameSiteAttr}${secureAttr}`
+  if (orgSlug) {
+    document.cookie = `LH_oauth_orgslug=${orgSlug}${baseAttributes}${domainAttr}`
+  }
+  if (orgId) {
+    document.cookie = `LH_oauth_org_id=${orgId}${baseAttributes}${domainAttr}`
+  }
+}
+
+/**
+ * Start a Microsoft (Entra ID) sign-in: authorization code + PKCE, with a
+ * hashed nonce. Mirrors the Google start (CSRF state cookie, returnOrigin for
+ * custom domains, one redirect URI on the main domain), plus the PKCE verifier
+ * and raw nonce kept in the same state cookie for the callback.
+ */
+async function startMicrosoftSignIn(callbackUrl: string): Promise<SignInResult | void> {
+  const csrfToken = generateSecureToken()
+  const stateData: Record<string, any> = {
+    callbackUrl,
+    csrf: csrfToken,
+    timestamp: Date.now(),
+  }
+  if (isCustomDomain()) {
+    stateData.returnOrigin = window.location.origin
+  }
+  const state = btoa(JSON.stringify(stateData))
+
+  let secrets
+  try {
+    secrets = await createPkceAndNonce()
+  } catch {
+    // crypto.subtle exists only in secure contexts (https or localhost), which
+    // Entra requires of every redirect URI anyway.
+    return {
+      ok: false,
+      error: 'Microsoft sign-in needs a secure (https) connection',
+      url: null,
+      status: 400,
+    }
+  }
+  setOAuthStateCookie(csrfToken, { pkce: secrets.codeVerifier, nonce: secrets.rawNonce })
+
+  const redirectUri = `${window.location.protocol}//${getLEARNHOUSE_DOMAIN_VAL()}${MICROSOFT_CALLBACK_PATH}`
+  const authResponse = await fetch('/api/auth/microsoft/authorize', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      redirect_uri: redirectUri,
+      state,
+      nonce: secrets.nonceHash,
+      code_challenge: secrets.codeChallenge,
+    }),
+  })
+
+  if (!authResponse.ok) {
+    const errorData = await authResponse.json().catch(() => ({}))
+    console.error('Microsoft OAuth initiation failed:', errorData)
+    clearOAuthStateCookie()
+    return {
+      ok: false,
+      error: errorData.error || 'Microsoft sign-in is not configured',
+      url: null,
+      status: authResponse.status,
+    }
+  }
+
+  const { url } = await authResponse.json()
+  const safeUrl = safeExternalUrl(url)
+  if (safeUrl) window.location.href = safeUrl
 }
 
 function clearSessionMarker(): void {
@@ -996,6 +1079,11 @@ export function SessionProvider({
           return
         }
 
+        if (provider === 'microsoft') {
+          setOAuthOrgContextCookies(options.orgSlug, options.orgId)
+          return await startMicrosoftSignIn(callbackUrl)
+        }
+
         // Unknown provider
         return {
           ok: false,
@@ -1155,7 +1243,9 @@ export function useSession(): UseSessionReturn {
 }
 
 // Validate OAuth state parameter (call this on callback page)
-export function validateOAuthState(state: string): { valid: boolean; callbackUrl: string } {
+export function validateOAuthState(
+  state: string
+): { valid: boolean; callbackUrl: string; pkceVerifier?: string; nonce?: string } {
   const defaultResult = { valid: false, callbackUrl: '/redirect_from_auth' }
 
   try {
@@ -1187,6 +1277,9 @@ export function validateOAuthState(state: string): { valid: boolean; callbackUrl
     return {
       valid: true,
       callbackUrl: stateData.callbackUrl || '/redirect_from_auth',
+      // Only ever read from the cookie this browser set, never from `state`.
+      pkceVerifier: typeof stored.pkce === 'string' ? stored.pkce : undefined,
+      nonce: typeof stored.nonce === 'string' ? stored.nonce : undefined,
     }
   } catch (error) {
     console.error('OAuth state validation error:', error)
@@ -1250,6 +1343,11 @@ export async function signIn(
     const safeGoogleUrl = safeExternalUrl(googleAuthUrl)
     if (safeGoogleUrl) window.location.href = safeGoogleUrl
     return
+  }
+
+  if (provider === 'microsoft') {
+    // Org context cookies are set by the caller, as for Google above.
+    return startMicrosoftSignIn(options?.callbackUrl || '/')
   }
 
   // For credentials, we need context - this will be handled by the component

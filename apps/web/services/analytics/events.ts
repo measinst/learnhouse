@@ -31,6 +31,8 @@ export enum AnalyticsEvent {
   LoginFailed = 'login_failed',
   LoginGoogleClicked = 'login_google_clicked',
   SignupGoogleClicked = 'signup_google_clicked',
+  LoginMicrosoftClicked = 'login_microsoft_clicked',
+  SignupMicrosoftClicked = 'signup_microsoft_clicked',
   LoginSsoClicked = 'login_sso_clicked',
   GoogleOauthCallbackCompleted = 'google_oauth_callback_completed',
   SsoCallbackCompleted = 'sso_callback_completed',

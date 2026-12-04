@@ -5,6 +5,7 @@ import SignUpClient from './signup'
 import { Suspense } from 'react'
 import PageLoading from '@components/Objects/Loaders/PageLoading'
 import OrgNotFound from '@components/Objects/StyledElements/Error/OrgNotFound'
+import { isMicrosoftSignInConfigured } from '@services/auth/microsoftConfig'
 
 export async function generateMetadata(): Promise<Metadata> {
   const orgslug = await getAuthOrgSlug()
@@ -50,7 +51,7 @@ const SignUp = async () => {
   return (
     <>
       <Suspense fallback={<PageLoading />}>
-        <SignUpClient org={org} />
+        <SignUpClient org={org} microsoftEnabled={isMicrosoftSignInConfigured()} />
       </Suspense>
     </>
   )

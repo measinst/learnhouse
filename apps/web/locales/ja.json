@@ -245,6 +245,7 @@
     "login_to": "おかえりなさい",
     "sign_up": "新規登録",
     "sign_in_with_google": "Googleでログイン",
+    "sign_in_with_microsoft": "Microsoftでログイン",
     "wrong_email_password": "メールアドレスまたはパスワードが正しくありません",
     "invited_to_join": "学びの旅を始めましょう",
     "join": "参加する",

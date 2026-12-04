@@ -247,6 +247,7 @@
     "login_to": "خوش آمدید",
     "sign_up": "ثبت‌نام",
     "sign_in_with_google": "ورود با گوگل",
+    "sign_in_with_microsoft": "ورود با مایکروسافت",
     "wrong_email_password": "ایمیل یا رمز عبور اشتباه است",
     "error_generic": "مشکلی پیش آمد. لطفاً دوباره تلاش کنید.",
     "invited_to_join": "سفر یادگیری خود را شروع کنید",

@@ -17,6 +17,8 @@ import { useTranslation } from 'react-i18next'
 import { PasswordStrengthIndicator, validatePasswordStrength } from '@components/Auth/PasswordStrengthIndicator'
 import TurnstileWidget, { useTurnstileRequired, type TurnstileWidgetHandle } from '@components/Auth/TurnstileWidget'
 import { useLHAnalytics, AnalyticsEvent } from '@services/analytics'
+import { getAllowedAuthMethods } from '@services/auth/authMethods'
+import MicrosoftLogo from '@components/Auth/MicrosoftLogo'
 import CustomSignupFields, {
   initialCustomFieldValues,
   validateCustomFields,
@@ -61,6 +63,8 @@ const validate = (values: any, t: any, customFields: SignupFieldItem[]) => {
 interface InviteOnlySignUpProps {
   inviteCode: string
   org?: any
+  // Whether the server has Microsoft (Entra ID) sign-in configured.
+  microsoftEnabled?: boolean
 }
 
 function InviteOnlySignUpComponent(props: InviteOnlySignUpProps) {
@@ -139,8 +143,12 @@ function InviteOnlySignUpComponent(props: InviteOnlySignUpProps) {
     return `${window.location.origin}/redirect_from_auth?next=${encodeURIComponent(dest)}`
   }
 
-  const handleGoogleSignIn = () => {
-    // Store org context in cookies before OAuth redirect
+  // Microsoft needs both: the org allows it and the server is configured for it.
+  const microsoftAllowed =
+    !!props.microsoftEnabled && getAllowedAuthMethods(org).has('microsoft')
+
+  // Store org (and invite) context in cookies before an OAuth redirect.
+  const storeOAuthOrgContext = () => {
     if (org?.slug) {
       const topDomain = getLEARNHOUSE_TOP_DOMAIN_VAL();
       const isSecure = window.location.protocol === 'https:';
@@ -159,8 +167,19 @@ function InviteOnlySignUpComponent(props: InviteOnlySignUpProps) {
         document.cookie = `LH_oauth_invite_code=${encodeURIComponent(props.inviteCode)}${baseAttributes}${domainAttr}`;
       }
     }
+  };
+
+  const handleGoogleSignIn = () => {
+    storeOAuthOrgContext()
     // Use absolute URL with current origin for custom domain support
     signIn('google', { callbackUrl: buildCallbackUrl() });
+  };
+
+  const handleMicrosoftSignIn = async () => {
+    track(AnalyticsEvent.SignupMicrosoftClicked)
+    storeOAuthOrgContext()
+    const res = await signIn('microsoft', { callbackUrl: buildCallbackUrl() })
+    if (res && !res.ok && res.error) setError(res.error)
   };
 
   return (
@@ -380,6 +399,18 @@ function InviteOnlySignUpComponent(props: InviteOnlySignUpProps) {
           <img src="https://fonts.gstatic.com/s/i/productlogos/googleg/v6/24px.svg" alt="" className="w-4 h-4" />
           <span>{t('auth.sign_in_with_google')}</span>
         </button>
+
+        {microsoftAllowed && (
+          <button
+            type="button"
+            onClick={handleMicrosoftSignIn}
+            disabled={isSubmitting}
+            className="mt-2.5 flex justify-center items-center w-full bg-white hover:bg-neutral-50 text-black space-x-3 font-medium p-3 rounded-lg border border-neutral-200 transition-all text-sm disabled:opacity-50"
+          >
+            <MicrosoftLogo />
+            <span>{t('auth.sign_in_with_microsoft', { defaultValue: 'Sign in with Microsoft' })}</span>
+          </button>
+        )}
 
         {/* Login Link */}
         <p className="text-center text-sm text-black/35 mt-6">

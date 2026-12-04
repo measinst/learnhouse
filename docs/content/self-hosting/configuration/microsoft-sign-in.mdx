@@ -1,0 +1,105 @@
+import { Callout } from 'nextra/components'
+
+# Microsoft Sign-In (Entra ID)
+
+Members can sign in with a Microsoft work or school account, next to (or instead of) email/password and Google. It uses the Microsoft identity platform v2 with OpenID Connect, authorization code + PKCE, and is configured by environment variables only. It is not Enterprise SSO and needs no WorkOS connection.
+
+The button appears only when the variables below are set, and only in organizations whose **Sign-in methods** setting allows **Microsoft**.
+
+## 1. Register the app in Entra ID
+
+In the Microsoft Entra admin center, **App registrations → New registration**:
+
+| Setting | Value |
+| --- | --- |
+| Supported account types | **Accounts in this organizational directory only** (single tenant) |
+| Platform | **Web** (not "Single-page application") |
+| Redirect URI | `https://<your-learnhouse-domain>/auth/callback/microsoft`, the main `NEXT_PUBLIC_LEARNHOUSE_DOMAIN` host, including on multi-org and custom-domain installs. Use `http://localhost:<port>/auth/callback/microsoft` for local development. |
+| Implicit grant: "Access tokens" and "ID tokens" | **Leave both unchecked.** The ID token comes from the token endpoint in the code flow. Nothing uses the implicit flow. |
+| Client secret | **Required.** **Certificates & secrets → New client secret.** The Web platform must authenticate when it redeems the code. Entra secrets expire (24 months at most), so note when to rotate it. |
+| API permissions | Microsoft Graph delegated `openid`, `profile`, `email` (`User.Read` from the default registration is harmless). Grant admin consent so members are not asked one by one. |
+
+Then **Token configuration → Add optional claim → ID** and add:
+
+- `email`, the address used to match an existing account;
+- `xms_edov`, Microsoft's flag that the email's domain is verified by its tenant. Without it the email is not trusted (see the linking rule below);
+- `acct` (optional): marks guest accounts explicitly.
+
+If the portal does not list `xms_edov`, add it in the **Manifest**:
+
+```json
+"optionalClaims": {
+  "idToken": [
+    { "name": "email", "essential": false },
+    { "name": "xms_edov", "essential": false },
+    { "name": "acct", "essential": false }
+  ]
+}
+```
+
+The app requests the scopes `openid profile email` and never receives or keeps a Microsoft Graph token.
+
+## 2. Set the environment variables
+
+Both the API and the web app read these, so set them for both (the standard image runs both from one environment).
+
+```env
+LEARNHOUSE_MICROSOFT_CLIENT_ID=<application (client) id>
+LEARNHOUSE_MICROSOFT_TENANT_ID=<directory (tenant) id>
+LEARNHOUSE_MICROSOFT_CLIENT_SECRET=<client secret value>
+```
+
+| Variable | Description | Required | Used by |
+| --- | --- | --- | --- |
+| `LEARNHOUSE_MICROSOFT_CLIENT_ID` | Application (client) ID. ID tokens must carry it as `aud`. | yes | API, Web |
+| `LEARNHOUSE_MICROSOFT_TENANT_ID` | Directory (tenant) **GUID**. Tokens must come from this tenant. A domain name is refused. | yes | API, Web |
+| `LEARNHOUSE_MICROSOFT_CLIENT_SECRET` | Client secret, used only by the web app's server-side code exchange. | yes | Web |
+| `LEARNHOUSE_MICROSOFT_ALLOWED_TENANTS` | Multi-tenant only: comma-separated tenant GUIDs to accept when `LEARNHOUSE_MICROSOFT_TENANT_ID` is `common`, `organizations` or `consumers`. Those values are refused without it, and there is no wildcard. Ignored for a GUID tenant. | no | API, Web |
+| `LEARNHOUSE_MICROSOFT_VERIFIED_EMAIL_DOMAINS` | Fallback for tokens without `xms_edov`: comma-separated email domains you have verified in your tenant. Applies to tenant members only, never guests. | no | API |
+| `LEARNHOUSE_OAUTH_AUTO_JOIN_DOMAINS` | Existing setting. It now applies to Microsoft sign-ins as well as Google, using the verified email only. | no | API |
+
+Microsoft sign-in also needs Redis, which LearnHouse already uses. Each ID token can sign in once, and the replay check fails closed: if Redis is unreachable, the sign-in is refused rather than allowed.
+
+<Callout type="warning">
+Any misconfiguration (missing value, domain name instead of a tenant GUID, a multi-tenant value without an allow-list) disables Microsoft sign-in and logs one error at the API. It never falls back to accepting other tenants.
+</Callout>
+
+## 3. Allow the method in each organization
+
+In **Organization settings → Security → Sign-in methods**, tick **Microsoft**. An organization that never saved this setting allows every method, Microsoft included. An organization that saved a list before Microsoft existed does not get it until an admin adds it.
+
+## How the token is checked
+
+The API accepts a Microsoft sign-in only if every one of these holds:
+
+- signature valid against the tenant's published keys (RS256 only; keys cached and refreshed when an unknown key id appears);
+- `iss` is `https://login.microsoftonline.com/{tid}/v2.0`, `aud` is the client ID, and `exp`/`nbf` are valid within 60 seconds of leeway;
+- `tid` is the configured tenant (or on the allow-list);
+- `nonce` matches the browser that started the sign-in. The browser keeps a random value, sends only its SHA-256 to Microsoft, and proves the original at the end, so a leaked ID token cannot be replayed from elsewhere;
+- the token has not been used before;
+- the OAuth `state` matches the one stored when the sign-in started, the same check the Google flow uses.
+
+## Which account a Microsoft sign-in reaches
+
+The stable identity is the tenant ID plus the user's object ID (`tid` + `oid`). Email addresses and `preferred_username` can be changed by a tenant admin, so they are never the key, and `preferred_username` is never used at all.
+
+1. **Already linked.** If `tid` + `oid` is linked to an account, that account signs in, whatever email the token carries today. A renamed mailbox keeps working.
+2. **Not linked yet.** The token must prove an email:
+   - the `email` claim, when `xms_edov` is true; or
+   - if the token has no `xms_edov` at all, the `email` claim of a tenant **member** whose domain is in `LEARNHOUSE_MICROSOFT_VERIFIED_EMAIL_DOMAINS`.
+
+   An explicit `xms_edov: false` is final. Without a proven email the sign-in is refused.
+3. If an account with that email exists (case-insensitive):
+   - if it is already linked to a **different** Microsoft identity, the sign-in is refused (HTTP 409). An address reassigned to a new person never takes over the previous holder's account or records;
+   - otherwise the Microsoft identity is linked to it. This gives nothing that control of the mailbox does not already give through a magic link or password reset.
+
+   When that account has a password, linking **clears the password and ends every session issued before the link**. Self-hosted sign-ups do not confirm the email address, so the account may have been registered, or had its email changed, by someone who never controlled the mailbox. Without this they would keep a working password on the account its real owner now uses. The owner can set a new password with a password reset.
+4. Otherwise a new account is created with that email and linked.
+
+Each account holds at most one Microsoft identity, and each identity reaches exactly one account; the database enforces both.
+
+For invite-only organizations, invites and auto-join domains are matched against the **email the token proves**, never the account's own email, which its owner can edit. An already-linked member is recognised by their account.
+
+<Callout type="info">
+If you reuse email addresses, deactivate or rename the departing person's LearnHouse account before the address is reassigned. Rule 3 protects accounts that have signed in with Microsoft. An account that never did is matched by email like every other sign-in method.
+</Callout>

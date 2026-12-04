@@ -245,6 +245,7 @@
     "login_to": "다시 오신 것을 환영합니다",
     "sign_up": "회원가입",
     "sign_in_with_google": "Google로 로그인",
+    "sign_in_with_microsoft": "Microsoft로 로그인",
     "wrong_email_password": "이메일 또는 비밀번호가 잘못되었습니다",
     "invited_to_join": "학습 여정을 시작하세요",
     "join": "가입하기",

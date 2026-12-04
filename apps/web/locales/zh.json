@@ -245,6 +245,7 @@
     "login_to": "欢迎回来",
     "sign_up": "注册",
     "sign_in_with_google": "使用 Google 登录",
+    "sign_in_with_microsoft": "使用 Microsoft 登录",
     "wrong_email_password": "电子邮件或密码错误",
     "invited_to_join": "开始您的学习之旅",
     "join": "加入",

@@ -2,7 +2,7 @@ import logging
 from datetime import timedelta, datetime, timezone
 from typing import Literal, Optional
 from fastapi import Depends, APIRouter, HTTPException, Response, status, Request, Form
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, model_validator
 from sqlalchemy import func
 from sqlmodel import select
 from src.db.users import AnonymousUser, User, UserRead
@@ -53,6 +53,7 @@ from src.services.users.email_verification import (
 from src.services.auth.session import issue_session_or_challenge
 from src.security.session_context import (
     AUTH_METHOD_GOOGLE,
+    AUTH_METHOD_MICROSOFT,
     AUTH_METHOD_PASSWORD,
     carry_session_claims,
 )
@@ -616,9 +617,30 @@ async def login(
 
 
 class ThirdPartyLogin(BaseModel):
-    email: EmailStr
-    provider: Literal["google"]
-    access_token: str
+    provider: Literal["google", "microsoft"]
+    # Google: the access token from the code exchange. ``email`` is accepted for
+    # backward compatibility but never used to resolve identity.
+    email: Optional[EmailStr] = None
+    access_token: Optional[str] = None
+    # Microsoft: the ID token from the code exchange, and the raw nonce whose
+    # SHA-256 the browser sent in the authorize request.
+    id_token: Optional[str] = None
+    nonce: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _provider_fields(self):
+        if self.provider == "google" and not self.access_token:
+            raise ValueError("access_token is required for provider 'google'")
+        if self.provider == "microsoft" and not (self.id_token and self.nonce):
+            raise ValueError("id_token and nonce are required for provider 'microsoft'")
+        return self
+
+
+# The policy method each OAuth provider authenticates as (session ``amr``).
+_OAUTH_PROVIDER_METHODS = {
+    "google": AUTH_METHOD_GOOGLE,
+    "microsoft": AUTH_METHOD_MICROSOFT,
+}
 
 
 def _oauth_auto_join_domains() -> set[str]:
@@ -646,9 +668,9 @@ def _oauth_auto_join_domains() -> set[str]:
     "/oauth",
     summary="Log in via third-party provider",
     description=(
-        "Sign in or sign up using a third-party OAuth provider (currently Google). "
-        "On success, sets httpOnly access and refresh cookies and returns the user "
-        "profile and tokens."
+        "Sign in or sign up using a third-party OAuth provider: Google (access "
+        "token) or Microsoft Entra ID (ID token + raw nonce). On success, sets "
+        "httpOnly access and refresh cookies and returns the user profile and tokens."
     ),
     responses={
         200: {
@@ -660,8 +682,9 @@ def _oauth_auto_join_domains() -> set[str]:
         },
         400: {"description": "Unknown org_id or unsupported provider"},
         401: {"description": "Third-party authentication failed"},
-        403: {"description": "Organization is invite-only and no valid invite was provided"},
-        503: {"description": "Invitation could not be verified; retry"},
+        403: {"description": "Organization is invite-only and no valid invite was provided, or does not allow this sign-in method"},
+        409: {"description": "Microsoft: the account with this email is linked to a different Microsoft identity"},
+        503: {"description": "Invitation, signing keys or replay store unavailable; retry"},
     },
 )
 async def third_party_login(
@@ -710,12 +733,24 @@ async def third_party_login(
                 detail="Invalid org_id",
             )
 
-        # An org that has turned Google off must not be joinable — or reachable —
-        # through the Google button. Same door-level refusal as password login.
+        # An org that has turned a provider off must not be joinable — or
+        # reachable — through that provider's button. Same door-level refusal as
+        # password login, and before any token is checked.
         from src.services.orgs.auth_policy import enforce_login_auth_method
 
-        await enforce_login_auth_method(db_session, org_id, AUTH_METHOD_GOOGLE)
+        await enforce_login_auth_method(
+            db_session, org_id, _OAUTH_PROVIDER_METHODS[body.provider]
+        )
 
+    # Microsoft: validate the ID token once, up front, for every sign-in (with
+    # or without an org). Everything below works from the verified identity.
+    _ms_identity = None
+    if body.provider == "microsoft":
+        from src.services.auth.microsoft import verify_microsoft_id_token
+
+        _ms_identity = await verify_microsoft_id_token(body.id_token, body.nonce)
+
+    if org_id is not None:
         join_mechanism = await get_org_join_mechanism(
             request, org_id, current_user, db_session
         )
@@ -731,6 +766,12 @@ async def third_party_login(
             # authenticating with their own Google token, and get their own account
             # joined to an org they were never invited to. The invite must be
             # checked against the same email that will own the account.
+            #
+            # Microsoft: the same rule. Invites and auto-join are tested against
+            # the email the ID token proves (never preferred_username, never the
+            # account's own editable email); membership of a linked identity is
+            # tested by account id. See resolve_gate_identity.
+            _ms_user = None
             if body.provider == "google":
                 _google_user = await get_google_user_info(body.access_token)
                 _verified_email = _google_user.get("email")
@@ -740,8 +781,16 @@ async def third_party_login(
                         detail="Google did not return a verified email for this account",
                     )
                 _invite_email = _verified_email.strip().lower()
+            elif body.provider == "microsoft" and _ms_identity is not None:
+                from src.services.auth.microsoft import resolve_gate_identity
+
+                _ms_user = await resolve_gate_identity(db_session, _ms_identity)
+                _invite_email = _ms_identity.email  # None for a linked identity without one
             else:
-                _invite_email = body.email.strip().lower()
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Unsupported provider",
+                )
 
             _authorized = False
 
@@ -750,14 +799,24 @@ async def third_party_login(
             #    invite here would lock existing members out of their own org.
             from src.db.user_organizations import UserOrganization
 
-            _existing_member = (await db_session.execute(
-                select(UserOrganization)
-                .join(User, User.id == UserOrganization.user_id)  # type: ignore[arg-type]
-                .where(
-                    (func.lower(User.email) == _invite_email)
-                    & (UserOrganization.org_id == org_id)
-                )
-            )).scalars().first()
+            if _ms_user is not None:
+                _existing_member = (await db_session.execute(
+                    select(UserOrganization).where(
+                        (UserOrganization.user_id == _ms_user.id)
+                        & (UserOrganization.org_id == org_id)
+                    )
+                )).scalars().first()
+            elif _invite_email:
+                _existing_member = (await db_session.execute(
+                    select(UserOrganization)
+                    .join(User, User.id == UserOrganization.user_id)  # type: ignore[arg-type]
+                    .where(
+                        (func.lower(User.email) == _invite_email)
+                        & (UserOrganization.org_id == org_id)
+                    )
+                )).scalars().first()
+            else:
+                _existing_member = None
             if _existing_member:
                 _authorized = True
 
@@ -765,17 +824,16 @@ async def third_party_login(
             #    allowlist (LEARNHOUSE_OAUTH_AUTO_JOIN_DOMAINS): staff whose
             #    identity provider vouches for them join without an invite.
             #
-            #    SECURITY: this deliberately reuses _invite_email, which for
-            #    Google is the PROVIDER-verified address resolved above — never
-            #    body.email, which the caller controls. A non-Google provider
-            #    would fall through to body.email, so the branch is gated on
-            #    the provider too; extend it only alongside equivalent
-            #    verified-email handling for that provider.
+            #    SECURITY: this deliberately reuses _invite_email, which is the
+            #    PROVIDER-verified address resolved above — never body.email,
+            #    which the caller controls. Google and Microsoft both resolve it
+            #    from verified claims; a future provider must do the same before
+            #    it is added to this tuple.
             #
             #    Checked before the invite paths because it needs no I/O — a
             #    staff sign-in never touches Redis, so an invite-store outage
             #    (the 503 below) cannot lock staff out.
-            if not _authorized and body.provider == "google":
+            if not _authorized and _invite_email and body.provider in ("google", "microsoft"):
                 _auto_domains = _oauth_auto_join_domains()
                 if _auto_domains and _invite_email.rsplit("@", 1)[-1] in _auto_domains:
                     _authorized = True
@@ -794,7 +852,7 @@ async def third_party_login(
                     _invite_usergroup_id = _code_data.get("usergroup_id")
 
             # 3. Or a pending invite sent to this address from the org dashboard.
-            if not _authorized:
+            if not _authorized and _invite_email:
                 _r = None
                 try:
                     _lh_config = get_learnhouse_config()
@@ -841,6 +899,12 @@ async def third_party_login(
 
         user = await signWithGoogle(
             request, body.access_token, body.email, org_id, current_user, db_session
+        )
+    elif body.provider == "microsoft" and _ms_identity is not None:
+        from src.services.auth.microsoft import sign_in_with_microsoft
+
+        user = await sign_in_with_microsoft(
+            request, _ms_identity, org_id, current_user, db_session
         )
     else:
         raise HTTPException(
@@ -911,7 +975,7 @@ async def third_party_login(
     # because the factor exists and so the user counts as compliant. The
     # provenance (amr/sorg) is stamped either way for the org auth-method policy.
     issue = await issue_session_or_challenge(
-        db_session, user, amr=AUTH_METHOD_GOOGLE, org_id=org_id
+        db_session, user, amr=_OAUTH_PROVIDER_METHODS[body.provider], org_id=org_id
     )
     if issue.mfa_required:
         return {
