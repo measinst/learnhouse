@@ -62,6 +62,11 @@ optional: the feature stays disabled or uses a runtime fallback when the variabl
 | `LEARNHOUSE_GOOGLE_CLIENT_ID` | Google OAuth client ID used by web auth proxy routes. The API also accepts it as a fallback audience for backend token validation. | string | unset unless Google OAuth is enabled | Web, CLI, API |
 | `LEARNHOUSE_GOOGLE_CLIENT_SECRET` | Google OAuth client secret used by the web token exchange route. | secret string | unset unless Google OAuth is enabled | Web, CLI |
 | `LEARNHOUSE_GOOGLE_OAUTH_CLIENT_ID` | Expected Google OAuth audience for backend ID-token validation. Required to enable Google sign-in: if neither this nor `LEARNHOUSE_GOOGLE_CLIENT_ID` is set the audience cannot be checked and Google sign-in is refused. | string | unset | API |
+| `LEARNHOUSE_MICROSOFT_CLIENT_ID` | Microsoft Entra ID application (client) ID. Expected `aud` of ID tokens. See [Microsoft Sign-In](/self-hosting/configuration/microsoft-sign-in). | string | unset unless Microsoft sign-in is enabled | Web, API |
+| `LEARNHOUSE_MICROSOFT_TENANT_ID` | Directory (tenant) GUID. Single-tenant by default; `common`/`organizations`/`consumers` are refused unless `LEARNHOUSE_MICROSOFT_ALLOWED_TENANTS` is set. | GUID | unset unless Microsoft sign-in is enabled | Web, API |
+| `LEARNHOUSE_MICROSOFT_CLIENT_SECRET` | Client secret for the web app's server-side code exchange. | secret string | unset unless Microsoft sign-in is enabled | Web |
+| `LEARNHOUSE_MICROSOFT_ALLOWED_TENANTS` | Comma-separated tenant GUIDs accepted when the tenant is a multi-tenant alias. No wildcard. | GUID list | unset | Web, API |
+| `LEARNHOUSE_MICROSOFT_VERIFIED_EMAIL_DOMAINS` | Fallback email domains trusted for tenant members when ID tokens lack the `xms_edov` claim. | domain list | unset | API |
 
 ## Web runtime
 

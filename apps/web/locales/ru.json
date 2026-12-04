@@ -245,6 +245,7 @@
     "login_to": "С возвращением",
     "sign_up": "Регистрация",
     "sign_in_with_google": "Войти через Google",
+    "sign_in_with_microsoft": "Войти через Microsoft",
     "wrong_email_password": "Неверный адрес электронной почты или пароль",
     "invited_to_join": "Начните свой путь обучения",
     "join": "Присоединиться",

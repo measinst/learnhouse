@@ -254,6 +254,7 @@
     "login_to": "Welcome back",
     "sign_up": "Sign up",
     "sign_in_with_google": "Sign in with Google",
+    "sign_in_with_microsoft": "Sign in with Microsoft",
     "wrong_email_password": "Wrong Email or password",
     "turnstile_failed": "Verification failed. Please try again.",
     "error_generic": "Something went wrong. Please try again.",

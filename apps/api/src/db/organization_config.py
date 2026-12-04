@@ -153,10 +153,12 @@ class SecurityAdminToggle(BaseModel):
     # methods, i.e. no restriction — the policy is a no-op until an admin removes
     # one. Values are drawn from
     # src.security.session_context.POLICY_AUTH_METHODS:
-    # "password" | "magic_login" | "google" | "sso". Empty list is treated as
-    # "unrestricted" too, so a mis-save can never lock every method out.
+    # "password" | "magic_login" | "google" | "microsoft" | "sso". Empty list is
+    # treated as "unrestricted" too, so a mis-save can never lock every method
+    # out. A list saved before "microsoft" existed does not contain it, so that
+    # org must opt in to Microsoft sign-in explicitly.
     allowed_auth_methods: list[str] = Field(
-        default_factory=lambda: ["password", "magic_login", "google", "sso"]
+        default_factory=lambda: ["password", "magic_login", "google", "microsoft", "sso"]
     )
     # Whether a session established on the central apex (learnhouse.io) or for a
     # different org may be used to access this org directly. Default True keeps

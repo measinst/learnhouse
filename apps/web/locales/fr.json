@@ -245,6 +245,7 @@
     "login_to": "Bon retour",
     "sign_up": "S'inscrire",
     "sign_in_with_google": "S'identifier avec Google",
+    "sign_in_with_microsoft": "S'identifier avec Microsoft",
     "wrong_email_password": "Email ou mot de passe incorrect",
     "invited_to_join": "Commencez votre parcours d'apprentissage",
     "join": "Rejoindre",

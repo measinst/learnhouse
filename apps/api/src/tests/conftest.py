@@ -77,6 +77,10 @@ from src.db.roles import (
 from src.db.user_organizations import UserOrganization
 from src.db.users import AnonymousUser, PublicUser, User
 
+# Shared fake Microsoft identity platform (JWKS, ID tokens, replay store) for the
+# Entra ID sign-in tests. Registered here so test modules take it by name.
+from src.tests.fixtures.microsoft import entra  # noqa: E402,F401
+
 
 # ---------------------------------------------------------------------------
 # Rights helpers

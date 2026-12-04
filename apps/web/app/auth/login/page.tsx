@@ -3,6 +3,7 @@ import { getAuthOrgSlug } from '@services/org/orgResolution'
 import LoginClient from './login'
 import { Metadata } from 'next'
 import OrgNotFound from '@components/Objects/StyledElements/Error/OrgNotFound'
+import { isMicrosoftSignInConfigured } from '@services/auth/microsoftConfig'
 
 export async function generateMetadata(): Promise<Metadata> {
   const orgslug = await getAuthOrgSlug()
@@ -50,7 +51,8 @@ const Login = async () => {
 
   return (
     <div>
-      <LoginClient org={org}></LoginClient>
+      {/* Microsoft config is server-side env; only whether it is on reaches the client. */}
+      <LoginClient org={org} microsoftEnabled={isMicrosoftSignInConfigured()}></LoginClient>
     </div>
   )
 }

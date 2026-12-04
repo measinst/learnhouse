@@ -246,6 +246,7 @@
     "login_to": "Vitajte späť",
     "sign_up": "Registrácia",
     "sign_in_with_google": "Prihlásiť sa cez Google",
+    "sign_in_with_microsoft": "Prihlásiť sa cez Microsoft",
     "wrong_email_password": "Nesprávny e-mail alebo heslo",
     "error_generic": "Niečo sa pokazilo. Skúste to prosím znova.",
     "invited_to_join": "Začnite svoju vzdelávaciu cestu",

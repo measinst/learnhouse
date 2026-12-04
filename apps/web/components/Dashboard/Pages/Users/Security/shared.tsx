@@ -75,6 +75,7 @@ export type SelfComplianceState = {
 // deliberately treated as a local password account, i.e. subject to the policy.
 const EXTERNAL_AUTH_METHODS = [
   'google',
+  'microsoft',
   'sso',
   'saml',
   'oidc',
@@ -89,7 +90,7 @@ export const GRACE_OPTIONS = [0, 7, 14, 30]
 // The complete set of sign-in methods. Selecting all of them = unrestricted,
 // which is also what an absent policy falls back to. Kept in sync with the
 // backend's allowed_auth_methods contract.
-export const ALL_AUTH_METHODS = ['password', 'magic_login', 'google', 'sso'] as const
+export const ALL_AUTH_METHODS = ['password', 'magic_login', 'google', 'microsoft', 'sso'] as const
 
 export const AUTH_METHOD_OPTIONS: {
   key: string
@@ -118,6 +119,13 @@ export const AUTH_METHOD_OPTIONS: {
     labelDefault: 'Google',
     hintKey: 'dashboard.organization.security.method_google_hint',
     hintDefault: 'Sign in with a Google account.',
+  },
+  {
+    key: 'microsoft',
+    labelKey: 'dashboard.organization.security.method_microsoft',
+    labelDefault: 'Microsoft',
+    hintKey: 'dashboard.organization.security.method_microsoft_hint',
+    hintDefault: 'Sign in with a Microsoft work or school account (Entra ID). Shown only when the server is configured for it.',
   },
   {
     key: 'sso',
